@@ -1,0 +1,93 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Team Buzzer</title>
+<style>
+body{background:#0b1020;color:#fff;font-family:Arial,sans-serif;margin:0;padding:20px;text-align:center}
+h1{font-size:28px} button{border:0;border-radius:16px;padding:18px;font-size:20px;margin:8px;cursor:pointer}
+.team{display:block;width:100%;color:#fff;font-weight:bold}
+#buzzer{width:78vw;height:78vw;max-width:340px;max-height:340px;border-radius:50%;
+  background:#e74c3c;color:#fff;font-size:44px;font-weight:bold;box-shadow:0 10px 0 #922b21}
+#buzzer:disabled{background:#555;box-shadow:none}
+.choice{display:block;width:100%;background:#1b2440;color:#fff;text-align:left}
+input{font-size:22px;padding:12px;border-radius:10px;text-align:center;text-transform:uppercase}
+#status{font-size:20px;color:#ffd166;min-height:28px}
+.small{color:#aab;font-size:14px}
+</style></head><body>
+<h1>🔔 Team Buzzer</h1><div id="status">Loading...</div><div id="app"></div>
+<script>
+const params=new URLSearchParams(location.search);
+let room=(params.get('room')||localStorage.getItem('room')||'').toUpperCase();
+let team=localStorage.getItem('team'), token=localStorage.getItem('token')||'';
+team=team===null?null:parseInt(team);
+let state=null, mode='local';
+fetch('/api/info').then(r=>r.json()).then(i=>{mode=i.mode;connect();});
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function post(path,body){
+  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(body)});
+  return {ok:r.ok,data:await r.json().catch(()=>({}))};
+}
+function connect(){
+  if(mode==='hosted'&&!room){renderJoin();return;}
+  const es=new EventSource('/api/events?room='+encodeURIComponent(room));
+  es.onmessage=e=>{state=JSON.parse(e.data);render();};
+  es.onerror=()=>{es.close();setTimeout(connect,2000);};
+}
+function renderJoin(){
+  document.getElementById('app').innerHTML=
+   `<p>Enter the room code from the TV:</p><input id="code" maxlength="4" size="6">
+    <br><button onclick="joinRoom()">Join</button>`;
+  document.getElementById('status').textContent='';
+}
+function joinRoom(){
+  room=document.getElementById('code').value.trim().toUpperCase();
+  localStorage.setItem('room',room);connect();
+}
+async function pickTeam(i){
+  const r=await post('/api/join',{room,team:i,token});
+  if(!r.ok){alert(r.data.error||'Could not join');return;}
+  team=i;token=r.data.token;
+  localStorage.setItem('team',team);localStorage.setItem('token',token);render();
+}
+async function buzz(){
+  const r=await post('/api/buzz',{room,team,token});
+  if(!r.ok)document.getElementById('status').textContent=r.data.error||'Too late!';
+}
+async function answer(i){await post('/api/answer',{room,team,token,choice:i});}
+async function leave(){
+  await post('/api/release',{room,team,token});
+  team=null;localStorage.removeItem('team');render();
+}
+function render(){
+  if(!state)return;
+  const app=document.getElementById('app'), st=document.getElementById('status');
+  if(team!==null&&!state.teams[team].has_buzzer){
+    st.textContent='Connection lost or buzzer released.';
+    app.innerHTML=`<button class="team" style="background:${state.teams[team].color}"
+      onclick="pickTeam(${team})">Reclaim ${esc(state.teams[team].name)} buzzer</button>
+      <button onclick="team=null;localStorage.removeItem('team');render()">Pick a different team</button>`;
+    return;
+  }
+  if(team===null){
+    st.textContent='Pick your team (one buzzer phone per team):';
+    app.innerHTML=state.teams.map((t,i)=>
+      `<button class="team" style="background:${t.color}" onclick="pickTeam(${i})">
+       ${esc(t.name)}${t.has_buzzer?' (buzzer taken)':''}</button>`).join('');
+    return;
+  }
+  const t=state.teams[team];
+  if(state.phase==='buzzed'&&state.buzzed_team===team&&state.question){
+    st.textContent='You buzzed first! Pick an answer, quick!';
+    app.innerHTML=state.question.choices.map((c,i)=>
+      `<button class="choice" onclick="answer(${i})">${'ABCD'[i]}. ${esc(c)}</button>`).join('');
+    return;
+  }
+  const armed=(state.phase==='armed'||state.phase==='steal')&&!state.excluded.includes(team);
+  st.textContent=state.phase==='discuss'?'Discuss with your team... buzzers locked'
+    :armed?'BUZZERS ARMED!':state.message||'Waiting for the next question...';
+  app.innerHTML=`<p style="color:${t.color};font-size:24px;font-weight:bold">${esc(t.name)} - ${t.score} pts</p>
+    <button id="buzzer" ${armed?'':'disabled'} onclick="buzz()">BUZZ!</button>
+    <p class="small">Keep this page open. Rotate the buzzer phone between rounds if you like.</p>
+    <button onclick="leave()">Give up buzzer</button>`;
+}
+</script></body></html>

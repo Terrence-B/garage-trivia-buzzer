@@ -1,0 +1,125 @@
+<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trivia Host</title>
+<style>
+body{background:#0b1020;color:#fff;font-family:Arial,sans-serif;margin:0;padding:18px;max-width:900px;margin:auto}
+button{background:#2563eb;color:#fff;border:0;border-radius:10px;padding:12px 16px;font-size:16px;margin:4px;cursor:pointer}
+button.big{font-size:22px;padding:18px 24px;background:#16a34a}
+button.warn{background:#b45309} button.danger{background:#b91c1c}
+input,textarea,select{font-size:16px;padding:9px;border-radius:8px;margin:4px;width:95%}
+.card{background:#151d33;border-radius:14px;padding:14px;margin:14px 0}
+#status{color:#ffd166;font-size:18px;min-height:24px}
+.small{color:#aab;font-size:13px} .row{display:flex;flex-wrap:wrap;align-items:center;gap:6px}
+</style></head><body>
+<h1>🎤 Trivia Host</h1><div id="status"></div><div id="app"></div>
+<script>
+const params=new URLSearchParams(location.search);
+let room=(params.get('room')||localStorage.getItem('hostroom')||'').toUpperCase();
+let pin=params.get('pin')||localStorage.getItem('hostpin')||'';
+let state=null, mode='local';
+fetch('/api/info').then(r=>r.json()).then(i=>{mode=i.mode;init();});
+function esc(s){return String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function post(path,body){
+  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(Object.assign({room,pin},body))});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)alert(d.error||'Error');
+  return d;
+}
+async function init(){
+  if(mode==='hosted'&&!room){
+    document.getElementById('app').innerHTML=
+      `<div class="card"><p>Create a game room:</p>
+       <button class="big" onclick="createRoom()">Create room</button>
+       <p class="small">You will get a room code for the TV and a host PIN. Keep the PIN to yourself.</p></div>`;
+    return;
+  }
+  if(!pin){
+    pin=prompt('Host PIN:')||'';
+    localStorage.setItem('hostpin',pin);
+  }
+  connect();
+}
+async function createRoom(){
+  const d=await post('/api/create-room',{});
+  room=d.code;pin=d.pin;
+  localStorage.setItem('hostroom',room);localStorage.setItem('hostpin',pin);
+  alert('Room code: '+room+'\nHost PIN: '+pin+'\nOpen /tv?room='+room+' on the TV.');
+  connect();
+}
+function connect(){
+  const es=new EventSource('/api/events?room='+encodeURIComponent(room));
+  es.onmessage=async e=>{
+    state=JSON.parse(e.data);
+    const r=await fetch('/api/state?room='+encodeURIComponent(room)+'&pin='+encodeURIComponent(pin));
+    if(r.ok){const full=await r.json();state.questions=full.questions||[];}
+    render();
+  };
+  es.onerror=()=>{es.close();setTimeout(connect,2000);};
+}
+async function addQuestion(){
+  const q={question:document.getElementById('nq').value,
+    choices:[0,1,2,3].map(i=>document.getElementById('nc'+i).value),
+    answer:parseInt(document.getElementById('na').value),
+    points:parseInt(document.getElementById('np').value)||100};
+  await post('/api/host/questions',{action:'add',question:q});
+}
+async function importQuestions(){
+  let qs;
+  try{qs=JSON.parse(document.getElementById('import').value);}
+  catch(e){alert('That is not valid JSON.');return;}
+  await post('/api/host/questions',{action:'import',questions:qs});
+}
+function render(){
+  if(!state)return;
+  document.getElementById('status').textContent=
+    `Room ${state.code} | Phase: ${state.phase} | Question ${state.q_number}/${state.q_total} | ${state.message||''}`;
+  const qs=state.questions||[];
+  document.getElementById('app').innerHTML=`
+  <div class="card"><h2>Game controls</h2>
+    <button class="big" onclick="post('/api/host/next',{double:document.getElementById('dbl').checked})">
+      ▶ Next question</button>
+    <label><input type="checkbox" id="dbl" style="width:auto"> Double points (final round)</label><br>
+    <button onclick="post('/api/host/arm',{})">Arm buzzers now</button>
+    <button onclick="post('/api/host/reveal',{})">Reveal answer</button>
+    <button onclick="post('/api/host/lobby',{})">Back to lobby / QR screen</button>
+    <button class="danger" onclick="if(confirm('Reset scores and game? Questions are kept.'))post('/api/host/reset',{})">Reset game</button>
+    <p class="small">Flow: Next question → 10s discussion (buzzers locked) → buzzers auto-arm →
+    first buzz locks others → that team answers in 5s on their phone →
+    wrong = lose half + steal chance for the others.</p></div>
+  <div class="card"><h2>Teams</h2>
+    ${state.teams.map((t,i)=>`<div class="row">
+      <span style="color:${t.color};font-weight:bold;min-width:130px">${esc(t.name)}</span>
+      <b>${t.score}</b><span>${t.has_buzzer?'🔔 buzzer connected':'no buzzer'}</span>
+      <button onclick="post('/api/host/score',{team:${i},delta:50})">+50</button>
+      <button onclick="post('/api/host/score',{team:${i},delta:-50})">-50</button>
+      <button onclick="renameTeam(${i})">Rename</button>
+      <button onclick="setWager(${i})">Set wager</button>
+      ${t.has_buzzer?`<button class="warn" onclick="post('/api/release',{team:${i}})">Release buzzer</button>`:''}
+    </div>`).join('')}</div>
+  <div class="card"><h2>Questions (${qs.length})</h2>
+    ${qs.length===0?'<p><b>No questions yet.</b> Add them below or import JSON. The game cannot start a question until at least one exists.</p>':
+      '<ol>'+qs.map((q,i)=>`<li>${esc(q.question)} <span class="small">(answer: ${'ABCD'[q.answer]}, ${q.points} pts)</span>
+        <button class="danger" onclick="post('/api/host/questions',{action:'delete',index:${i}})">Delete</button></li>`).join('')+'</ol>'}
+    <h3>Add one</h3>
+    <input id="nq" placeholder="Question">
+    ${[0,1,2,3].map(i=>`<input id="nc${i}" placeholder="Choice ${'ABCD'[i]}">`).join('')}
+    <div class="row">Correct:
+      <select id="na" style="width:auto"><option value="0">A</option><option value="1">B</option>
+      <option value="2">C</option><option value="3">D</option></select>
+      Points: <input id="np" type="number" value="100" style="width:90px">
+      <button onclick="addQuestion()">Add question</button></div>
+    <h3>Import JSON</h3>
+    <textarea id="import" rows="5" placeholder='[{"question":"...","choices":["a","b","c","d"],"answer":0,"points":100}]'></textarea>
+    <button onclick="importQuestions()">Import</button>
+    <button class="danger" onclick="if(confirm('Delete ALL questions?'))post('/api/host/questions',{action:'clear'})">Clear all</button>
+  </div>`;
+}
+function renameTeam(i){
+  const n=prompt('Team name:');if(n)post('/api/host/rename',{team:i,name:n});
+}
+function setWager(i){
+  const w=prompt('Wager for this team on the current/next final question (0 = none):');
+  if(w!==null)post('/api/host/wager',{team:i,wager:parseInt(w)||0});
+}
+</script></body></html>

@@ -1,0 +1,8 @@
+services:
+  - type: web
+    name: garage-trivia-buzzer
+    runtime: docker
+    plan: free
+    envVars:
+      - key: MODE
+        value: hosted
